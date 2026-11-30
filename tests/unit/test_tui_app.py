@@ -1,5 +1,5 @@
 import pytest
-from textual.widgets import Input
+from textual.widgets import Input, Static
 
 from releaseguard_agent.llm.fake_stream_client import FakeStreamClient
 from releaseguard_agent.tui.app import ReleaseGuardApp
@@ -54,6 +54,15 @@ async def test_tui_app_send_message_and_stream() -> None:
         assert (
             messages[1].thinking_blocks[0].thinking == "Deep reasoning about quicksort"
         )
+
+
+@pytest.mark.anyio
+async def test_tui_add_system_message() -> None:
+    app = ReleaseGuardApp(client=FakeStreamClient(text_chunks=["Hi"]))
+    async with app.run_test() as pilot:
+        app.add_system_message("Review status")
+        await pilot.pause()
+        assert "Review status" in str(app.query_one(".system-msg", Static).render())
 
 
 @pytest.mark.anyio

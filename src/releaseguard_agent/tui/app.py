@@ -363,7 +363,7 @@ class ReleaseGuardApp(App):
         """Display an informational system box in chat view."""
         chat_scroll = self.query_one("#chat-scroll", VerticalScroll)
         box = Static(f"ℹ️ {text}", classes="system-msg")
-        asyncio.create_task(chat_scroll.mount(box))
+        asyncio.ensure_future(chat_scroll.mount(box))
         chat_scroll.scroll_end(animate=False)
 
     def send_user_message(self, text: str) -> None:

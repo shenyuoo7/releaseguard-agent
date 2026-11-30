@@ -7,7 +7,7 @@ async function requestJson(url, options = {}) {
   });
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) {
-    throw new Error(payload.detail || "操作失败，请稍后重试。");
+    throw new Error(typeof payload.detail === "string" ? payload.detail : "操作失败，请检查输入后重试。");
   }
   return payload;
 }
@@ -18,6 +18,25 @@ function showMessage(element, text, type = "info") {
   element.className = `message ${type}`;
   element.textContent = text;
 }
+
+function runOptions(body, csrfToken) {
+  return {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...(csrfToken ? {"X-ReleaseGuard-CSRF": csrfToken} : {}),
+    },
+    body: JSON.stringify(body),
+  };
+}
+
+window.addEventListener("pageshow", (event) => {
+  if (event.persisted) {
+    document.querySelectorAll("#start-review, #change-recheck button").forEach((button) => {
+      button.disabled = false;
+    });
+  }
+});
 
 function aiPayload() {
   return {
@@ -66,26 +85,62 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   });
 
-  async function startRun(url, body) {
+  async function startRun(url, body, csrfToken) {
     const message = document.querySelector("#home-message");
+    const button = document.querySelector("#start-review");
+    if (button.disabled) return;
+    button.disabled = true;
     try {
-      const payload = await requestJson(url, {method: "POST", body: JSON.stringify(body)});
+      const payload = await requestJson(url, runOptions(body, csrfToken));
       window.location.assign(payload.progress_url);
     } catch (error) {
       showMessage(message, error.message, "error");
+      button.disabled = false;
     }
   }
 
+  document.querySelector(".mode-picker")?.addEventListener("change", (event) => {
+    if (event.target.name === "review-mode") {
+      document.querySelector("#change-review-options").hidden = event.target.value !== "change";
+    }
+  });
   document.querySelector("#start-review")?.addEventListener("click", () => {
     if (!selectedProject) {
       showMessage(document.querySelector("#home-message"), "请先选择需要审查的项目文件夹。", "error");
       return;
     }
     const mode = document.querySelector('input[name="review-mode"]:checked').value;
-    startRun("/api/runs", {project_path: selectedProject.path, mode});
+    const body = {project_path: selectedProject.path, mode};
+    if (mode === "change") {
+      body.base_ref = document.querySelector("#change-base").value.trim();
+      body.head_ref = document.querySelector("#change-head").value.trim();
+      body.run_tests = document.querySelector("#change-tests").checked;
+    }
+    startRun("/api/runs", body, document.querySelector("#review-panel").dataset.csrfToken);
   });
   document.querySelector("#run-ai-demo")?.addEventListener("click", () => startRun("/api/runs/demo", {mode: "ai"}));
   document.querySelector("#run-basic-demo")?.addEventListener("click", () => startRun("/api/runs/demo", {mode: "basic"}));
+
+  document.querySelector("#change-recheck")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const button = form.querySelector("button");
+    button.disabled = true;
+    try {
+      const payload = await requestJson("/api/runs", runOptions({
+        project_path: form.dataset.projectPath,
+        mode: "change",
+        base_ref: form.dataset.base,
+        head_ref: form.elements.head_ref.value.trim(),
+        previous_run_id: form.dataset.runId,
+        run_tests: form.elements.run_tests.checked,
+      }, form.dataset.csrfToken));
+      window.location.assign(payload.progress_url);
+    } catch (error) {
+      showMessage(document.querySelector("#recheck-error"), error.message, "error");
+      button.disabled = false;
+    }
+  });
 
   const provider = document.querySelector("#provider");
   provider?.addEventListener("change", () => {

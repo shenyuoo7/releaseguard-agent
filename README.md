@@ -22,6 +22,28 @@ Windows 用户双击项目根目录的 `ReleaseGuard.bat`。程序会启动仅�
 旧中文命令行菜单仍可通过 `ReleaseGuard.bat -Action Menu` 使用，但它是兼容入口，
 不是普通用户的默认体验。Swagger 保留在 `/docs` 供开发者使用。
 
+### 代码变更审查
+
+在首页选择一个本地 Git 仓库，再选择「代码变更审查」。基线和目标默认分别为
+`HEAD~1` 与 `HEAD`，也可以填分支名或提交 SHA。运行开始时会固定两个提交。
+配置并测试模型连接后，Agent 读取提交的 diff，根据线索使用 Git 搜索调用方和读取
+源文件。结果页展示可定位的意见、调查命令和证据。提交修复后，可从结果页使用
+同一仓库和基线复验，新记录会链接到原审查。审查使用已提交的文件。
+配置的模型会收到本次调查所需的代码片段。
+
+运行测试是可选项。在项目根目录构建本地镜像后，从页面勾选「使用本地 Docker
+镜像运行相关 pytest 测试」。
+
+```powershell
+docker build -t releaseguard-review-tests:local -f Dockerfile.review-tests .
+```
+
+目标项目需要额外依赖时，可在此镜像中预装。审查执行时会把基线与目标快照分别送入
+无网络、无宿主文件挂载的容器，运行两边都存在且测试文件相同的单个 pytest 节点。
+测试使用 Git 归档，归档内容受项目的 `export-ignore` 和 `export-subst` 设置影响。
+只有基线通过、目标失败才标为「测试确认回归」。复验会记录原失败测试是否通过。
+Docker 或测试依赖不可用时，结果页会显示对应状态。
+
 Phase 1 focuses on Python projects, including:
 
 - `python-generic`

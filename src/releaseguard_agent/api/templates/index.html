@@ -4,10 +4,10 @@
 <section class="hero">
   <p class="eyebrow">LOCAL RELEASE INTELLIGENCE</p>
   <h1>ReleaseGuard AI 发布审查</h1>
-  <p class="lead">选择项目，用确定性检查守住事实，再让真实模型解释风险和生成修复计划。</p>
+  <p class="lead">选择本地仓库，审查代码变更或检查发布准备情况。</p>
 </section>
 
-<section class="panel review-panel" id="review-panel">
+<section class="panel review-panel" id="review-panel" data-csrf-token="{{ csrf_token }}">
   <div class="row status-row">
     <div>
       <span class="label">AI 连接状态</span>
@@ -44,8 +44,16 @@
   <fieldset class="mode-picker">
     <legend>审查模式</legend>
     <label><input type="radio" name="review-mode" value="basic"> 基础扫描 <small>不调用大模型</small></label>
-    <label><input type="radio" name="review-mode" value="ai" checked> AI 智能审查 <small>调用已测试的真实模型</small></label>
+    <label><input type="radio" name="review-mode" value="ai"> AI 智能审查 <small>检查整个项目的发布风险</small></label>
+    <label><input type="radio" name="review-mode" value="change" checked> 代码变更审查 <small>从两个提交的差异追查受影响的代码</small></label>
   </fieldset>
+
+  <div id="change-review-options" class="change-review-fields">
+    <label>基线提交 <input id="change-base" value="HEAD~1" autocomplete="off" maxlength="200"></label>
+    <label>目标提交 <input id="change-head" value="HEAD" autocomplete="off" maxlength="200"></label>
+    <label class="change-review-tests"><input type="checkbox" id="change-tests"> 使用本地 Docker 镜像运行相关 pytest 测试</label>
+    <small>接受分支名和提交 SHA。审查会将所需的代码片段发送给配置的模型。</small>
+  </div>
 
   <div id="home-message" class="message" hidden></div>
   <button class="button primary large" id="start-review" type="button">开始审查</button>

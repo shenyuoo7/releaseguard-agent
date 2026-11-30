@@ -21,6 +21,9 @@ from releaseguard_agent.api.report_localization import (
 )
 from releaseguard_agent.llm import LLMRuntime
 from releaseguard_agent.observability import ExecutionTracer
+from releaseguard_agent.services.change_git import ChangeSnapshot
+from releaseguard_agent.services.change_investigator import investigate
+from releaseguard_agent.services.change_test_runner import run_snapshot_test
 from releaseguard_agent.services.agent_workflow_service import (
     ReleaseAgentWorkflowService,
 )
@@ -38,7 +41,7 @@ from releaseguard_agent.services.release_review_service import (
 )
 
 
-RunMode = Literal["basic", "ai"]
+RunMode = Literal["basic", "ai", "change"]
 RunStatus = Literal["queued", "running", "completed", "failed"]
 
 STEP_DEFINITIONS = (
@@ -120,22 +123,26 @@ class LocalRunStore:
             "fix_plan": directory / "fix_plan.md",
             "trace": directory / "trace.json",
         }
+        if payload.get("mode") == "change":
+            del paths["fix_plan"]
         payload["artifacts"] = {name: str(path) for name, path in paths.items()}
         persisted_payload = dict(payload)
         persisted_payload.pop("trace", None)
-        paths["result_json"].write_text(
-            json.dumps(persisted_payload, ensure_ascii=False, indent=2, default=str)
-            + "\n",
-            encoding="utf-8",
-        )
         paths["release_report"].write_text(
-            _release_report_markdown(payload), encoding="utf-8"
+            _change_report_markdown(payload["change_review"]) if payload.get("mode") == "change"
+            else _release_report_markdown(payload), encoding="utf-8"
         )
-        paths["fix_plan"].write_text(_fix_plan_markdown(payload), encoding="utf-8")
+        if "fix_plan" in paths:
+            paths["fix_plan"].write_text(_fix_plan_markdown(payload), encoding="utf-8")
         paths["trace"].write_text(
             json.dumps(payload.get("trace", {}), ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8",
         )
+        # Publish the history entry only once its downloadable artifacts are ready.
+        temporary = paths["result_json"].with_suffix(".tmp")
+        temporary.write_text(json.dumps(persisted_payload, ensure_ascii=False, indent=2,
+                                        default=str) + "\n", encoding="utf-8")
+        temporary.replace(paths["result_json"])
         return {name: str(path) for name, path in paths.items()}
 
     def load(self, run_id: str) -> dict[str, Any] | None:
@@ -199,21 +206,42 @@ class LocalReviewRunService:
         self._records: dict[str, LocalRunRecord] = {}
         self._lock = threading.RLock()
 
-    def start(self, project_path: str, mode: RunMode) -> LocalRunRecord:
-        if mode not in {"basic", "ai"}:
-            raise LocalRunError("审查模式必须是 basic 或 ai。")
+    def start(self, project_path: str, mode: RunMode, *, base_ref: str = "HEAD~1",
+              head_ref: str = "HEAD", previous_run_id: str | None = None,
+              run_tests: bool = False) -> LocalRunRecord:
+        if mode not in {"basic", "ai", "change"}:
+            raise LocalRunError("未知的审查模式。")
         project = inspect_local_project(
             project_path, releaseguard_root=self.releaseguard_root
         )
-        if mode == "ai":
+        if mode in {"ai", "change"}:
             self.ai_settings.require_runtime()
         run_id = "rg-" + datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:8]
         record = LocalRunRecord(run_id=run_id, project=project, mode=mode)
+        snapshot = None
+        previous_findings: list[dict[str, Any]] = []
+        if mode == "change":
+            try:
+                snapshot = ChangeSnapshot(Path(project.path), base_ref, head_ref)
+            except ValueError as exc:
+                raise LocalRunError(str(exc)) from exc
+            if previous_run_id:
+                previous = self.result(previous_run_id)
+                if (not previous or previous.get("mode") != "change"
+                    or previous["project"]["path"] != project.path
+                    or previous["change_review"]["base"] != snapshot.base):
+                    raise LocalRunError("复验需要同一个仓库和相同基线的变更审查记录。")
+                if previous["change_review"]["head"] == snapshot.head:
+                    raise LocalRunError("复验需要与上次不同的目标提交。")
+                previous_findings = previous["change_review"]["findings"]
+            record.steps = [RunStep(key, label) for key, label in (
+                ("read_project", "读取提交"), ("investigate", "追踪代码变更"),
+                ("report", "整理审查证据"), ("complete", "审查完成"))]
         with self._lock:
             self._records[run_id] = record
         thread = threading.Thread(
             target=self._execute,
-            args=(record,),
+            args=(record, snapshot, previous_findings, previous_run_id, run_tests),
             name=f"releaseguard-{run_id}",
             daemon=True,
         )
@@ -261,12 +289,36 @@ class LocalReviewRunService:
             raise LocalRunError("自动打开结果目录仅支持 Windows。")
         subprocess.Popen(["explorer.exe", str(directory)])
 
-    def _execute(self, record: LocalRunRecord) -> None:
+    def _execute(self, record: LocalRunRecord, snapshot: ChangeSnapshot | None,
+                 previous_findings: list[dict[str, Any]], previous_run_id: str | None,
+                 run_tests: bool) -> None:
         record.status = "running"
         self._set_step(record, "read_project", "completed")
-        self._set_step(record, "deterministic", "running")
+        self._set_step(record, "investigate" if snapshot else "deterministic", "running")
         try:
-            if record.mode == "basic":
+            if snapshot is not None:
+                runtime = self.ai_settings.require_runtime()
+                record.waiting_for_model = True
+                change = investigate(snapshot, runtime, previous_findings,
+                                     test_runner=run_snapshot_test if run_tests else None)
+                change.update(base=snapshot.base, head=snapshot.head,
+                              previous_run_id=previous_run_id, run_tests=run_tests)
+                record.waiting_for_model = False
+                self._set_step(record, "investigate", "completed")
+                reviewed_at = _utc_now()
+                payload = {
+                    "run_id": record.run_id, "project": record.project.to_dict(),
+                    "mode": "change", "mode_label": "代码变更审查",
+                    "reviewed_at": reviewed_at, "reviewed_at_label": format_zh_datetime(reviewed_at),
+                    "duration_seconds": round(time.perf_counter() - record.started_monotonic, 2),
+                    "decision": {"state": "reviewed", "label": "变更调查结果"},
+                    "ai": {"ai_invoked": change["ai_invoked"], "model": runtime.model,
+                           "provider": runtime.provider},
+                    "change_review": change,
+                    "trace": {"base": snapshot.base, "head": snapshot.head,
+                              "commands": change["commands"], "tests": change.get("tests", {})},
+                }
+            elif record.mode == "basic":
                 payload = self._run_basic(record)
             else:
                 payload = self._run_ai(record)
@@ -538,6 +590,21 @@ def _llm_latency(trace: dict[str, Any]) -> float | None:
     ]
     numeric = [float(value) for value in values if isinstance(value, (int, float))]
     return round(sum(numeric), 1) if numeric else None
+
+
+def _change_report_markdown(change: dict[str, Any]) -> str:
+    lines = ["# 代码变更审查", "", f"{change['base']} → {change['head']}", "", change["summary"]]
+    if change["previous_run_id"]:
+        lines += ["", f"上一次审查：{change['previous_run_id']}"]
+    for item in change["findings"]:
+        lines.extend(["", f"## {item['title']}", f"{item['path']}:{item['line']} · {item['status']}",
+                      "", item["reason"], "", item["evidence"]])
+    lines.extend(["", "## 调查命令", "", *[f"- {item}" for item in change["commands"]]])
+    if change["tests"]:
+        lines += ["", "## 测试结果", ""]
+        for node, outcome in change["tests"].items():
+            lines.append(f"- {node} · 基线 {outcome['base']} · 目标 {outcome['head']}")
+    return "\n".join(lines) + "\n"
 
 
 def _release_report_markdown(payload: dict[str, Any]) -> str:

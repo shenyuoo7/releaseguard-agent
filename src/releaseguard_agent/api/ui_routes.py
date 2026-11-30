@@ -62,7 +62,11 @@ class ProjectPathPayload(BaseModel):
 
 class StartRunPayload(BaseModel):
     project_path: str
-    mode: Literal["basic", "ai"]
+    mode: Literal["basic", "ai", "change"]
+    base_ref: str = "HEAD~1"
+    head_ref: str = "HEAD"
+    previous_run_id: str | None = None
+    run_tests: bool = False
 
 
 class DemoRunPayload(BaseModel):
@@ -131,6 +135,7 @@ def build_ui_router(
                 "ai_status": dependencies.ai_settings.public_status(),
                 "latest_run_id": dependencies.runs.store.latest_run_id(),
                 "history_available": history.total_size()[0] > 0,
+                "csrf_token": dependencies.csrf_token,
             },
         )
 
@@ -196,9 +201,18 @@ def build_ui_router(
         return info.to_dict()
 
     @router.post("/api/runs", include_in_schema=False)
-    def start_run(payload: StartRunPayload) -> dict[str, object]:
+    def start_run(request: Request, payload: StartRunPayload) -> dict[str, object]:
+        if payload.mode == "change":
+            _require_protected_json_request(request, dependencies.csrf_token)
         try:
-            record = dependencies.runs.start(payload.project_path, payload.mode)
+            if payload.mode == "change":
+                record = dependencies.runs.start(
+                    payload.project_path, "change", base_ref=payload.base_ref,
+                    head_ref=payload.head_ref, previous_run_id=payload.previous_run_id,
+                    run_tests=payload.run_tests,
+                )
+            else:
+                record = dependencies.runs.start(payload.project_path, payload.mode)
         except (LocalProjectError, LocalRunError, AiSettingsError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {
@@ -355,6 +369,7 @@ def build_ui_router(
                 "run_id": run_id,
                 "record": record.public_status() if record else None,
                 "result": result,
+                "csrf_token": dependencies.csrf_token,
             },
         )
 

@@ -1,7 +1,10 @@
 import json
+import os
+import subprocess
 from pathlib import Path
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 
 from releaseguard_agent.api.app import PROJECT_ROOT, create_app
@@ -187,6 +190,103 @@ def _connect_ai(client: TestClient, key: str = "private-key") -> None:
     assert response.status_code == 200
     assert response.json()["ok"] is True
     assert key not in response.text
+
+
+def test_change_review_tracks_a_cross_file_regression_and_recheck(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repository = tmp_path / "orders"
+    repository.mkdir()
+
+    def git(*args: str) -> str:
+        return subprocess.check_output(["git", "-C", str(repository), *args],
+                                       text=True).strip()
+
+    def commit(message: str, value: str) -> str:
+        (repository / "pricing.py").write_text(
+            f"def amount():\n    return {value}\n", encoding="utf-8"
+        )
+        git("add", ".")
+        git("-c", "user.email=test@example.invalid", "-c", "user.name=Test",
+            "-c", "commit.gpgSign=false", "commit", "-qm", message)
+        return git("rev-parse", "HEAD")
+
+    git("init", "-q")
+    (repository / "invoice.py").write_text(
+        "from pricing import amount\n\ndef invoice_total():\n    return amount() + 1\n",
+        encoding="utf-8",
+    )
+    (repository / "test_invoice.py").write_text(
+        "from invoice import invoice_total\n\ndef test_invoice_total():\n"
+        "    assert invoice_total() == 3\n", encoding="utf-8",
+    )
+    base = commit("base", "2")
+    broken = commit("regression", "'2'")
+    fixed = commit("repair", "2")
+
+    class ChangeClient(SmartFakeClient):
+        def complete(self, messages, **kwargs):  # type: ignore[no-untyped-def]
+            if messages[-1].content.startswith("Reply with:"):
+                return super().complete(messages, **kwargs)
+            header = json.loads(messages[1].content)
+            if header["previous_findings"]:
+                assert "invoice.py:4" in messages[2].content
+                assert '"head": "passed"' in messages[-1].content
+                return LLMResponse(content='{"action":"finish","findings":[]}')
+            actions = [
+                {"action": "search", "query": "amount()"},
+                {"action": "read", "path": "invoice.py"},
+                {"action": "test", "node": "test_invoice.py::test_invoice_total"},
+                {"action": "finish", "findings": [
+                    {"title": "发票金额相加失败", "path": "invoice.py", "line": 4,
+                     "reason": "返回字符串后原调用仍执行数字加法。",
+                     "test": "test_invoice.py::test_invoice_total"}
+                ]},
+            ]
+            assert "+    return '2'" in header["diff"] and "invoice.py" not in header["diff"]
+            index = (len(messages) - 2) // 2
+            if index in {1, 2}:
+                assert "invoice.py:4" in messages[-1].content
+            return LLMResponse(content=json.dumps(actions[index], ensure_ascii=False))
+
+    if os.environ.get("RELEASEGUARD_DOCKER_SMOKE") != "1":
+        def test_outcome(snapshot, node):  # type: ignore[no-untyped-def]
+            assert node == "test_invoice.py::test_invoice_total"
+            return {"base": "passed", "head": "failed" if snapshot.head == broken else "passed",
+                    "detail": "Injected test result."}
+
+        monkeypatch.setattr(
+            "releaseguard_agent.services.local_run_service.run_snapshot_test", test_outcome
+        )
+
+    client, dependencies = _client(tmp_path, ChangeClient())
+    home = client.get("/")
+    assert "代码变更审查" in home.text and 'id="change-base"' in home.text
+    _connect_ai(client)
+    headers = {"Origin": str(client.base_url), "X-ReleaseGuard-CSRF": dependencies.csrf_token}
+    body = {"project_path": str(repository), "mode": "change", "base_ref": base,
+            "head_ref": broken, "run_tests": True}
+    assert client.post("/api/runs", json=body).status_code == 403
+    first = client.post("/api/runs", headers=headers, json=body)
+    assert first.status_code == 200, first.text
+    first_id = first.json()["run_id"]
+    assert dependencies.runs.wait(first_id, timeout=50).status == "completed"
+    content = client.get(first.json()["progress_url"]).text
+    assert "测试确认回归" in content and "invoice.py:4" in content and "git grep" in content
+    assert client.get(f"/runs/{first_id}/download/markdown").status_code == 200
+    assert client.get("/history?mode=change").status_code == 200
+    assert client.post("/api/runs", headers=headers, json={
+        **body, "base_ref": broken, "head_ref": fixed, "previous_run_id": first_id,
+    }).status_code == 400
+
+    recheck = client.post("/api/runs", headers=headers, json={
+        **body, "head_ref": fixed, "previous_run_id": first_id,
+    })
+    assert recheck.status_code == 200, recheck.text
+    recheck_id = recheck.json()["run_id"]
+    assert dependencies.runs.wait(recheck_id, timeout=50).status == "completed"
+    content = client.get(recheck.json()["progress_url"]).text
+    assert "原失败测试已通过" in content and f"/runs/{first_id}" in content
 
 
 def test_home_and_ai_settings_render_as_user_pages(tmp_path: Path) -> None:

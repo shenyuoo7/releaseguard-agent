@@ -17,6 +17,8 @@
     <div id="run-error" class="message error" hidden></div>
   </section>
 </section>
+{% elif result.mode == 'change' %}
+{% include "change_review.html" %}
 {% else %}
 <section class="result-page">
   <div class="result-heading">

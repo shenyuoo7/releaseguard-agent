@@ -1,0 +1,61 @@
+{% set review = result.change_review %}
+{% set labels = {
+  'needs_verification': '待验证',
+  'reproduced': '测试确认回归',
+  'test_passed': '原失败测试已通过',
+  'appears_fixed': '静态复核显示可能已修复',
+  'needs_recheck': '需继续复核'
+} %}
+{% set outcomes = {'passed': '通过', 'failed': '失败', 'unavailable': '未取得测试结果'} %}
+<section class="result-page">
+  <div class="result-heading">
+    <div>
+      <a class="back-link" href="/">← 返回首页</a>
+      <h1>{{ result.project.name }}</h1>
+      <p>{{ result.mode_label }} · {{ result.reviewed_at_label }} · 耗时 {{ result.duration_seconds }} 秒</p>
+    </div>
+  </div>
+  <section class="panel content-section">
+    <h2>变更调查</h2>
+    <p><code title="{{ review.base }}">{{ review.base[:12] }}</code> → <code title="{{ review.head }}">{{ review.head[:12] }}</code></p>
+    <p>{{ review.summary }}</p>
+    {% if review.previous_run_id %}
+    <a href="/runs/{{ review.previous_run_id }}">查看上一次审查</a>
+    {% endif %}
+    {% for item in review.findings %}
+    <article class="change-finding">
+      <h3>{{ item.title }} <small>{{ labels.get(item.status, '待验证') }}</small></h3>
+      <p><code>{{ item.path }}:{{ item.line }}</code></p>
+      <p>{{ item.reason }}</p>
+      <pre>{{ item.evidence }}</pre>
+      {% if item.test_evidence %}
+      <p><code>{{ item.test }}</code> · 基线 {{ outcomes[item.test_evidence.base] }} · 目标 {{ outcomes[item.test_evidence.head] }}</p>
+      <small>{{ item.test_evidence.detail }}</small>
+      {% endif %}
+    </article>
+    {% else %}
+    <p>本次没有记录到可定位的问题。</p>
+    {% endfor %}
+  </section>
+  <details class="panel content-section">
+    <summary>查看调查命令和测试结果</summary>
+    <pre>{{ review.commands | join('\n') }}</pre>
+    {% for node, outcome in review.tests.items() %}
+    <p><code>{{ node }}</code> · 基线 {{ outcomes[outcome.base] }} · 目标 {{ outcomes[outcome.head] }}<br><small>{{ outcome.detail }}</small></p>
+    {% endfor %}
+  </details>
+  <section class="panel content-section">
+    <h2>复验修复</h2>
+    <form id="change-recheck" class="change-review-fields" data-project-path="{{ result.project.path }}"
+          data-base="{{ review.base }}" data-run-id="{{ run_id }}" data-csrf-token="{{ csrf_token }}">
+      <label>新的目标提交 <input name="head_ref" value="HEAD" autocomplete="off" maxlength="200" required></label>
+      <label class="change-review-tests"><input type="checkbox" name="run_tests" {% if review.run_tests %}checked{% endif %}> 运行相关 pytest 测试</label>
+      <button class="button primary" type="submit">开始复验</button>
+    </form>
+    <p id="recheck-error" hidden></p>
+    <div class="result-actions">
+      <a class="button secondary" href="/runs/{{ run_id }}/download/markdown">下载 Markdown</a>
+      <a class="button secondary" href="/runs/{{ run_id }}/download/json">下载 JSON</a>
+    </div>
+  </section>
+</section>

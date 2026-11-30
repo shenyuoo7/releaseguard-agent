@@ -16,7 +16,7 @@
 
   <form class="panel history-filters" method="get" action="/history">
     <label>项目名称<input name="search" value="{{ filters.search }}" placeholder="搜索项目"></label>
-    <label>审查模式<select name="mode"><option value="all">全部</option><option value="basic" {% if filters.mode == 'basic' %}selected{% endif %}>基础扫描</option><option value="ai" {% if filters.mode == 'ai' %}selected{% endif %}>AI 智能审查</option></select></label>
+    <label>审查模式<select name="mode"><option value="all">全部</option><option value="basic" {% if filters.mode == 'basic' %}selected{% endif %}>基础扫描</option><option value="ai" {% if filters.mode == 'ai' %}selected{% endif %}>AI 智能审查</option><option value="change" {% if filters.mode == 'change' %}selected{% endif %}>代码变更审查</option></select></label>
     <label>发布结论<select name="decision"><option value="all">全部</option><option value="ready" {% if filters.decision == 'ready' %}selected{% endif %}>可以发布</option><option value="warning" {% if filters.decision == 'warning' %}selected{% endif %}>建议先修复</option><option value="blocked" {% if filters.decision == 'blocked' %}selected{% endif %}>暂不建议发布</option><option value="review" {% if filters.decision == 'review' %}selected{% endif %}>人工复核</option></select></label>
     <label>清单状态<select name="visibility"><option value="visible">正常记录</option><option value="hidden" {% if filters.visibility == 'hidden' %}selected{% endif %}>已隐藏记录</option><option value="all" {% if filters.visibility == 'all' %}selected{% endif %}>全部记录</option></select></label>
     <button class="button primary" type="submit">筛选</button>
@@ -27,7 +27,7 @@
     <article class="panel history-card {% if item.damaged %}damaged{% endif %}" data-run-id="{{ item.run_id }}" data-project-name="{{ item.project_name }}" data-reviewed-at="{{ item.reviewed_at_label }}" data-size="{{ item.size_label }}">
       <div class="history-card-heading"><div><h2>{{ item.project_name }}</h2><p>{{ item.reviewed_at_label }} · {{ item.mode_label }}</p></div><span class="decision {{ item.decision_state }}">{{ item.decision_label }}</span></div>
       {% if item.damaged %}<p class="message error">{{ item.error_message }}</p>{% else %}<p class="path-text">{{ item.project_path }}</p>{% endif %}
-      <div class="history-meta"><span>阻断 {{ item.blocking }}</span><span>警告 {{ item.warning }}</span><span>通过 {{ item.passed }}</span><span>{% if item.ai_invoked %}已调用真实 AI{% else %}未调用 AI{% endif %}</span><span>{{ item.size_label }}</span></div>
+      <div class="history-meta">{% if item.mode != 'change' %}<span>阻断 {{ item.blocking }}</span><span>警告 {{ item.warning }}</span><span>通过 {{ item.passed }}</span>{% endif %}<span>{% if item.ai_invoked %}已调用真实 AI{% else %}未调用 AI{% endif %}</span><span>{{ item.size_label }}</span></div>
       <div class="result-actions compact">
         {% if not item.damaged %}<a class="button primary" href="/runs/{{ item.run_id }}">查看详情</a>{% endif %}
         {% if item.artifacts.markdown %}<a class="button secondary" href="/runs/{{ item.run_id }}/download/markdown">下载 Markdown</a>{% else %}<span class="button disabled">无 Markdown</span>{% endif %}

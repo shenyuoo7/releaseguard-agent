@@ -9,6 +9,30 @@ machine-readable artifacts for review.
 
 ## 最简单使用方式
 
+### ReleaseGuard 桌面会话
+
+Windows 下双击 `ReleaseGuard-Harness.cmd` 打开独立窗口。使用已安装的
+[DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 0.2.1-rc.2
+运行会话、工作区和工具轨迹。Harness 上游使用 MIT 许可证。需要 Python 3.11+
+和项目的 Python 依赖、Git for Windows，以及 Edge 或 Chrome。默认模型使用
+当前环境中的 `DEEPSEEK_API_KEY`，也可在独立窗口配置模型。需要时通过
+`RELEASEGUARD_DSH_DIR` 指定 Harness 安装目录，通过 `RG_PYTHON` 指定已安装
+`requirements.txt` 的虚拟环境解释器。
+
+首页默认打开内置的 `fastapi_bad_project`。可以先问「只看 src/main.py，/health
+返回什么」，再追问「依赖清单里有没有声明这个框架」。点开「审查证据」，在
+对话旁查看 Git Bash 命令、输出及规则检查结果。「轨迹」可查看完整过程。
+通过工作区按钮可添加自己的仓库。选择线上模型后，工具返回给
+模型的相关代码和命令输出会随模型请求发送。窗口会话与审查基线保存在
+`.runtime/harness/`。
+
+日常对话由模型按问题选取读文件、搜索或 Git 对比操作。明确要求执行整库发布
+审查或基线复验时，会出现一次确认，结论由已有发布规则生成。若需执行现有的
+回归用例，可指定提交对和 pytest 节点，请求在预构建的本地 Docker 测试镜像中
+运行。CLI 和 FastAPI 仍可用于 CI 和脚本调用。
+
+### 发布报告
+
 Windows 用户双击项目根目录的 `ReleaseGuard.bat`。程序会启动仅监听
 `127.0.0.1` 的本地服务并自动打开浏览器首页。基础扫描无需 API Key；选择
 “AI 智能审查”前，必须在页面中配置 Provider、Model 和 API Key，并成功完成
